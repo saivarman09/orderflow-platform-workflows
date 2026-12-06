@@ -1,0 +1,94 @@
+# Reusable CI pipeline for Java (Maven) microservices.
+# Called from each service repo with:  uses: <owner>/orderflow-platform-workflows/.github/workflows/java-service-ci.yml@main
+name: java-service-ci
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: Lowercase service name, used to tag the image (e.g. catalog-service)
+        type: string
+        required: true
+      java-version:
+        description: Java version for the build
+        type: string
+        default: "21"
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Look for passwords and keys in the code and Git history
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Free for personal accounts; organisations need a gitleaks license key.
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 2. Compile and run the unit tests
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          cache: maven
+      - name: Build and test
+        run: ./mvnw -B verify
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: target/surefire-reports
+          if-no-files-found: ignore
+
+  # 3. Build the Docker image, start it, check it is healthy, then scan it
+  image:
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: ${{ inputs.service-name }}:ci-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (multi-stage Dockerfile)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Container smoke test (health endpoint)
+        run: |
+          docker run -d --name app -p 8080:8080 "$IMAGE"
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8080/actuator/health | grep -q '"status":"UP"'; then
+              echo "healthy"; exit 0
+            fi
+            sleep 2
+          done
+          docker logs app
+          echo "container never became healthy"; exit 1
+
+      - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
