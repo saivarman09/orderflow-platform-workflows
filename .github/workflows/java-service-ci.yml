@@ -85,7 +85,7 @@ jobs:
           echo "container never became healthy"; exit 1
 
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: ${{ env.IMAGE }}
           format: table
