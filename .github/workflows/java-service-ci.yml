@@ -43,7 +43,9 @@ jobs:
           java-version: ${{ inputs.java-version }}
           cache: maven
       - name: Build and test
-        run: ./mvnw -B verify
+        run: |
+          chmod +x mvnw
+          ./mvnw -B verify
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -85,6 +87,7 @@ jobs:
           echo "container never became healthy"; exit 1
 
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        # Pinned to a full commit SHA (v0.35.0, the version the Trivy advisory lists as safe).
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: ${{ env.IMAGE }}
