@@ -1,0 +1,88 @@
+# Reusable CI pipeline for Node (Vite/React) web UIs served by nginx.
+# Called from a UI repo with:  uses: <owner>/orderflow-platform-workflows/.github/workflows/web-ci.yml@main
+name: web-ci
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: Lowercase service name, used to tag the image (e.g. web-ui)
+        type: string
+        required: true
+      node-version:
+        description: Node.js version for the build
+        type: string
+        default: "22"
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Look for passwords and keys in the code and Git history
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Free for personal accounts; organisations need a gitleaks license key.
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 2. Install exactly what the lockfile says, run unit tests, make a production build
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  # 3. Build the Docker image, start it, check it serves the site, then scan it
+  image:
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: ${{ inputs.service-name }}:ci-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (multi-stage Dockerfile)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Container smoke test (health + home page)
+        run: |
+          docker run -d --name app -p 8080:8080 "$IMAGE"
+          for i in $(seq 1 30); do
+            if curl -fs http://localhost:8080/healthz | grep -q ok; then
+              curl -fs http://localhost:8080/ | grep -q '<div id="root">' && echo "healthy" && exit 0
+            fi
+            sleep 2
+          done
+          docker logs app
+          echo "container never became healthy"; exit 1
+
+      - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        # Pinned to a full commit SHA (v0.35.0, the version the Trivy advisory lists as safe).
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
